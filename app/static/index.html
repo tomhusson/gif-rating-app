@@ -775,6 +775,12 @@
       <form id="upload-form">
         <label class="form-label" for="gif-title">Nom du GIF</label>
         <input class="text-input" id="gif-title" name="title" type="text" maxlength="60" placeholder="Ex. Biscuit découvre une boîte" required>
+        <label class="form-label" for="gif-category">Catégorie</label>
+        <select class="text-input" id="gif-category" name="category" required>
+          <option value="mignons">💖 Trop mignons</option>
+          <option value="droles">😂 Drôles</option>
+          <option value="dodo">💤 Dodo</option>
+        </select>
         <label class="form-label" for="gif-file">Ton GIF (5 Mo maximum)</label>
         <div class="file-drop">
           <div>
@@ -784,7 +790,7 @@
             <img class="upload-preview" id="upload-preview" alt="Aperçu du GIF sélectionné" hidden>
           </div>
         </div>
-        <div class="prototype-note">Ton GIF sera ajouté à la galerie sur cet appareil. Sans serveur, il ne sera pas partagé et disparaîtra quand tu quitteras ou rechargeras la page.</div>
+        <div class="prototype-note">Ton GIF sera visible par tous les visiteurs de la galerie. Uniquement des GIFs de chats, merci !</div>
         <button class="button" type="submit">Ajouter à la galerie <span aria-hidden="true">✨</span></button>
       </form>
     </section>
@@ -792,14 +798,12 @@
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
   <script>
-    const cats = [
-      { id: "mimi", title: "Mimi découvre les bulles", author: "par @pistache", category: "mignons", tag: "Trop mignon", mood: "rose", fur: "#e88eae", rating: 4.9, votes: 128, recent: 6 },
-      { id: "boite", title: "La boîte est à moi !", author: "par @chamallow", category: "droles", tag: "Drôle", mood: "peach", fur: "#d99a55", rating: 4.7, votes: 86, recent: 5 },
-      { id: "sieste", title: "Sieste niveau expert", author: "par @nuage", category: "dodo", tag: "Dodo", mood: "lavender", fur: "#aaa2c9", rating: 4.8, votes: 104, recent: 4 },
-      { id: "danse", title: "La danse de la croquette", author: "par @croquette", category: "droles", tag: "Drôle", mood: "yellow", fur: "#edc653", rating: 4.6, votes: 72, recent: 3 },
-      { id: "bisou", title: "Un bisou pour toi", author: "par @vanille", category: "mignons", tag: "Trop mignon", mood: "mint", fur: "#faf1df", rating: 5, votes: 93, recent: 2 },
-      { id: "reve", title: "Chut, petit chat rêve", author: "par @plume", category: "dodo", tag: "Dodo", mood: "blue", fur: "#9bb9d4", rating: 4.5, votes: 59, recent: 1 }
-    ];
+    let cats = [];
+    const CATEGORY_INFO = {
+      droles: { tag: "Drôle", mood: "peach", fur: "#d99a55" },
+      dodo: { tag: "Dodo", mood: "lavender", fur: "#aaa2c9" },
+      mignons: { tag: "Trop mignon", mood: "rose", fur: "#e88eae" }
+    };
 
     const grid = document.querySelector("#gif-grid");
     const searchInput = document.querySelector("#search");
@@ -947,12 +951,28 @@
 
     searchInput.addEventListener("input", renderCats);
     sortSelect.addEventListener("change", renderCats);
-    grid.addEventListener("click", event => {
+    grid.addEventListener("click", async event => {
       const button = event.target.closest("[data-rating]");
       if (!button) return;
-      localStorage.setItem(`minoumignon-rating-${button.dataset.cat}`, button.dataset.rating);
-      renderCats();
-      showToast("Merci pour ta note ! Elle est gardée dans ce navigateur pour cette maquette. 🐾");
+      const id = button.dataset.cat;
+      if (localStorage.getItem(`minoumignon-rating-${id}`)) {
+        showToast("Tu as déjà noté ce minou ! 🐾");
+        return;
+      }
+      try {
+        const response = await fetch(`/api/gifs/${id}/rate`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ rating: Number(button.dataset.rating) })
+        });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || "Impossible d’enregistrer ta note.");
+        localStorage.setItem(`minoumignon-rating-${id}`, button.dataset.rating);
+        await loadCats();
+        showToast("Merci pour ta note ! 🐾");
+      } catch (error) {
+        showToast(error.message);
+      }
     });
 
     fileInput.addEventListener("change", () => {
@@ -975,44 +995,66 @@
       preview.hidden = false;
     });
 
-    form.addEventListener("submit", event => {
+    form.addEventListener("submit", async event => {
       event.preventDefault();
       if (!form.reportValidity()) return;
-      const file = fileInput.files[0];
-      if (!file || !previewUrl) {
+      if (!fileInput.files[0] || !previewUrl) {
         showToast("Choisis un GIF valide avant de l’ajouter.");
         return;
       }
-
-      cats.push({
-        id: `upload-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-        title: form.elements.title.value.trim(),
-        author: "par toi",
-        category: "mignons",
-        tag: "Nouveau",
-        mood: "rose",
-        rating: 0,
-        votes: 0,
-        recent: Date.now(),
-        fur: "#e88eae",
-        imageUrl: previewUrl
-      });
-      previewUrl = "";
-      activeCategory = "tous";
-      document.querySelectorAll(".filter-chip").forEach(chip => {
-        const isActive = chip.dataset.category === "tous";
-        chip.classList.toggle("active", isActive);
-        chip.setAttribute("aria-pressed", String(isActive));
-      });
-      searchInput.value = "";
-      sortSelect.value = "recent";
-      renderCats();
-      closeModal();
-      document.querySelector("#galerie").scrollIntoView({ behavior: "smooth" });
-      showToast("Ton GIF est ajouté à la galerie ! 🐾");
+      const submitButton = form.querySelector('button[type="submit"]');
+      submitButton.disabled = true;
+      try {
+        const response = await fetch("/api/gifs", { method: "POST", body: new FormData(form) });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || "Impossible d’ajouter ce GIF.");
+        activeCategory = "tous";
+        document.querySelectorAll(".filter-chip").forEach(chip => {
+          const isActive = chip.dataset.category === "tous";
+          chip.classList.toggle("active", isActive);
+          chip.setAttribute("aria-pressed", String(isActive));
+        });
+        searchInput.value = "";
+        sortSelect.value = "recent";
+        await loadCats();
+        closeModal();
+        document.querySelector("#galerie").scrollIntoView({ behavior: "smooth" });
+        showToast("Ton GIF est ajouté à la galerie ! 🐾");
+      } catch (error) {
+        showToast(error.message);
+      } finally {
+        submitButton.disabled = false;
+      }
     });
 
-    renderCats();
+    async function loadCats() {
+      try {
+        const response = await fetch("/api/gifs");
+        if (!response.ok) throw new Error("load failed");
+        const items = await response.json();
+        cats = items.map(item => {
+          const info = CATEGORY_INFO[item.category] || CATEGORY_INFO.mignons;
+          return {
+            id: item.id,
+            title: item.title,
+            author: "par la communauté",
+            category: item.category,
+            tag: info.tag,
+            mood: info.mood,
+            fur: info.fur,
+            rating: item.rating,
+            votes: item.votes,
+            recent: Date.parse(item.created) || 0,
+            imageUrl: item.url
+          };
+        });
+      } catch (error) {
+        showToast("Impossible de charger la galerie pour le moment.");
+      }
+      renderCats();
+    }
+
+    loadCats();
   </script>
 </body>
 </html>
